@@ -208,9 +208,9 @@ tv open dune --subs ~/Downloads/dune.srt    # or --subs french, --subs off
 use its own subtitle menu. A subtitle file chosen in TV Cast replaces them, and TV Cast's
 **Off** doesn't hide them.
 
-**Blu-ray image subtitles** (PGS) inside the video may not show at all. Convert them to a text
-file with an OCR tool such as Subtitle Edit, or burn them into the picture. Burning in re-encodes
-the whole video:
+**Blu-ray image subtitles** (PGS) inside the video may not show at all. Find a text file online
+(below), convert them with an OCR tool such as Subtitle Edit, or burn them into the picture.
+Burning in re-encodes the whole video:
 
 ```sh
 ffmpeg -i in.mkv -filter_complex "[0:v][0:s:0]overlay[v]" -map "[v]" -map 0:a:0 -c:a copy out.mp4
@@ -218,6 +218,33 @@ ffmpeg -i in.mkv -filter_complex "[0:v][0:s:0]overlay[v]" -map "[v]" -map 0:a:0 
 
 Text files in other encodings (Windows-1252, UTF-16) work. If a file shows the wrong
 characters, save it as UTF-8.
+
+### Finding subtitles online
+
+**Find subtitles** on a movie's or episode's page searches subtitle sites in the language you
+pick and lists what they have, best match first. Each result shows how well its release matches
+your file; **Matches this file** means the site has subtitles for this exact file (by its hash,
+for files over 10 MB), so they should be in sync. **Download** saves the file beside the video
+as `Film.en.srt` (`Film.en.hi.srt` for SDH; a number is added rather than replacing a file) and
+makes it the movie's subtitles, shown at once if the movie is playing. Where TV Cast can't write
+to the folder, the file goes to its own folder in Application Support instead.
+
+From the terminal, for the playing video:
+
+```sh
+tv subs --download              # English; lists results and asks which to download
+tv subs --download french
+```
+
+The search uses [subliminal](https://github.com/Diaoul/subliminal), which TV Cast installs with
+itself, and needs no account: it asks OpenSubtitles.org, Addic7ed, Gestdown, Podnapisi,
+TVsubtitles and a few language-specific sites. A site that is down or blocks the request is
+named as unreachable and the rest still answer. OpenSubtitles.com is not used: it requires an
+account to download.
+
+The video's file name, the title and year (or series and episode) TV Cast knows, and for files
+over 10 MB hashes of parts of the file are sent to those sites. Nothing is sent until you
+search.
 
 ### TVs that show no subtitle files
 

@@ -22,6 +22,9 @@ from .upnp import hms, seconds_of
 PANEL_PORT = 8827
 STREAM_PORT = 8828
 TIMEOUT = 120  # opening a movie waits on the TV's player, and pairing on someone pressing Allow
+# Subtitle searches and downloads wait on subtitle sites, which the daemon stops waiting for
+# after 60 s (SUBFINDER_TIMEOUT in app.py), so its error arrives before this gives up.
+SUBTITLE_SEARCH_WAIT = 90
 SCAN_WAIT = 30  # seconds `tv open` waits for the library rescan before matching what is listed
 NOT_RUNNING = ("TV Cast isn't running (nothing on 127.0.0.1:%d); start it with \"tv install\""
                " (login service) or \"tv daemon\"")
@@ -41,7 +44,7 @@ class NotRunning(SystemExit):
     """Exits like any other CLI error; install catches it because it works without the daemon."""
 
 
-def api(port, action, body=None):
+def api(port, action, body=None, timeout=TIMEOUT):
     """GET /api/<action> when body is None, else POST body; the decoded reply."""
     req = urllib.request.Request("http://127.0.0.1:%d/api/%s" % (port, action))
     if body is not None:
@@ -49,7 +52,7 @@ def api(port, action, body=None):
         req.add_header("Content-Type", "application/json")
         req.add_header("X-TVCast", "1")  # the daemon refuses POSTs without it (see PanelHandler)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.load(resp)
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")
@@ -208,7 +211,34 @@ def playing_subtitles(port):
     return st, st["now"]["subtitles"]
 
 
-def subtitles(port, choice, add, remove, mode=None):
+def download_subtitles(port, language):
+    """Search subtitle sites for the playing video, let the user pick a result, and show it."""
+    found = api(port, "subtitles_search", {"lang": language}, timeout=SUBTITLE_SEARCH_WAIT)
+    if found["failed"]:
+        print("Couldn't reach %s" % ", ".join(found["failed"]))
+    results = found["results"][:15]
+    if not results:
+        raise SystemExit("no %s subtitles found for %s" % (language, found["title"]))
+    for i, r in enumerate(results, 1):
+        tags = [t for t, on in (("matches this file", r["hash_match"]), ("SDH", r["hearing_impaired"]),
+                                ("forced", r["forced"])) if on]
+        print("%2d. %s (%s, %d%% match%s)" % (i, r["release"] or "untitled release", r["provider"], r["score"],
+                                              "".join(", " + t for t in tags)))
+    number = 1
+    if sys.stdin.isatty():
+        answer = input("Download which? [1] ").strip()
+        if answer and not (answer.isdigit() and 1 <= int(answer) <= len(results)):
+            raise SystemExit("choose a number from 1 to %d" % len(results))
+        number = int(answer or 1)
+    result = api(port, "subtitles_download", {"search": found["search"], "index": results[number - 1]["index"]},
+                 timeout=SUBTITLE_SEARCH_WAIT)
+    print("Showing %s from %s" % (result["label"], result["provider"]))
+
+
+def subtitles(port, choice, add, remove, mode=None, download=None):
+    if download:
+        download_subtitles(port, download)
+        return
     if mode:
         result = api(port, "subtitle_mode", {"mode": mode})
         print("The selected TV shows subtitle files %s%s" % (
@@ -400,6 +430,8 @@ def main():
     g = c.add_mutually_exclusive_group()
     g.add_argument("--add", metavar="FILE", help="show a subtitle file (.srt, .ass, .ssa, .vtt) from this Mac")
     g.add_argument("--remove", metavar="NUMBER|NAME", help="detach a subtitle file added with --add or the panel")
+    g.add_argument("--download", nargs="?", const="en", metavar="LANGUAGE",
+                   help="search subtitle sites in a language (default English), pick a result, and show it")
     g.add_argument("--mode", choices=["auto", "file", "burn"],
                    help="how the selected TV shows subtitle files: sent as files for its player to draw, or"
                         " burned into the picture for TVs whose players show none (auto picks per TV)")
@@ -461,9 +493,9 @@ def main():
     elif args.cmd == "mute":
         api(args.panel_port, "mute", {"on": args.on == "on"})
     elif args.cmd == "subs":
-        if args.choice and (args.add or args.remove or args.mode):
-            p.error("subs takes a choice or --add/--remove/--mode, not both")
-        subtitles(args.panel_port, args.choice, args.add, args.remove, args.mode)
+        if args.choice and (args.add or args.remove or args.mode or args.download):
+            p.error("subs takes a choice or --add/--remove/--mode/--download, not both")
+        subtitles(args.panel_port, args.choice, args.add, args.remove, args.mode, args.download)
     elif args.cmd == "burn":
         burn_video(args.panel_port, " ".join(args.query), args.subs, args.list, args.delete)
     elif args.cmd == "key":

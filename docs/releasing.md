@@ -1,8 +1,10 @@
 # Releasing
 
 The version lives in `tvcast/__init__.py`. Releases contain a wheel and a source distribution;
-both include the web panel and license notices. Runtime dependencies must remain empty because
-the daemon runs with Apple's isolated Python, outside the installer's Python environment.
+both include the web panel and license notices. The daemon runs with Apple's isolated Python 3.9
+and loads only the package itself from the install, so the code it runs must use only the
+standard library. Runtime dependencies (subliminal) are for `tvcast/subfinder.py`, which runs
+with the install environment's own Python.
 
 ## One-time setup
 

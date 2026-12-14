@@ -92,13 +92,23 @@ doesn't lose the TV or its pairing.
 
 ## Things that look odd but are on purpose
 
-- **Apple's `/usr/bin/python3` only (3.9, standard library).** The TV connects *to* the Mac to
-  download the video, and the macOS firewall lets Apple-signed programs accept that without a
-  prompt. A background service can't answer a prompt. The installed CLI re-executes through
+- **The service runs on Apple's `/usr/bin/python3` (3.9, standard library).** The TV connects
+  *to* the Mac to download the video, and the macOS firewall lets Apple-signed programs accept
+  that without a prompt. A background service can't answer a prompt. The installed CLI re-executes through
   this interpreter; the login service points to the bootstrap inside the installed package.
 - **`-I` and the `sys.path` line in `tv`.** Isolated mode ignores the user's Python environment,
   but it also drops the script's own folder from the import path. The packaged launcher adds
   its installation directory explicitly, so Apple's Python can load it from a uv/pipx environment.
+  It goes after the standard library, because that directory also holds subliminal's
+  dependencies, and before Apple Python's own site-packages, so an older tvcast there can't win.
+- **A second interpreter for subtitle search.** Subliminal needs Python 3.10 or newer, so Apple's
+  Python can't import it. The service runs `tvcast/subfinder.py` as a separate process with the
+  interpreter of the package's own environment (the uv tool or pipx venv, or `.venv` from
+  `uv sync` in a checkout), found by `package_python()` in `subtitles.py`. That process only
+  makes outgoing connections, so the firewall doesn't matter for it. Its search saves the
+  results, owner-only, in the state folder, so a download asks one site rather than all of them
+  again. It calls subliminal's provider pool directly instead of `list_subtitles`, whose default
+  refiners skip languages already inside the video, which the TV may not draw (PGS).
 - **Never restart mid-movie.** The TV gives up when its stream connection drops. `tv install`
   refuses while something plays, and the panel page is read from disk on every load, so UI edits
   need no restart.

@@ -4,7 +4,9 @@ import os
 import tempfile
 import unittest
 
-from tvcast.subtitles import ass_to_srt, embedded_label, prepare, subtitle_track, vtt_to_srt
+from tvcast.subtitles import (
+    ass_to_srt, embedded_label, package_python, prepare, save_download, subtitle_track, vtt_to_srt,
+)
 
 
 class ConvertTest(unittest.TestCase):
@@ -81,6 +83,51 @@ class LabelTest(unittest.TestCase):
     def test_embedded_tracks_are_named_from_their_tags(self):
         self.assertEqual(embedded_label({"lang": "fre", "forced": True}), "French Forced")
         self.assertEqual(embedded_label({"lang": "und", "title": "Signs"}), "Signs")
+
+
+class DownloadTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def test_names_carry_language_and_flags_and_never_replace_a_file(self):
+        first = save_download(self.dir, "Film", "en", "one", ".srt")
+        second = save_download(self.dir, "Film", "en", "two", ".srt")
+        sdh = save_download(self.dir, "Film", "en", "three", ".ass", hearing_impaired=True, forced=True)
+        self.assertEqual([os.path.basename(p) for p in (first, second, sdh)],
+                         ["Film.en.srt", "Film.en.2.srt", "Film.en.hi.forced.ass"])
+        with open(first) as f:
+            self.assertEqual(f.read(), "one")
+        self.assertEqual(subtitle_track(second, "Film")["label"], "English")
+        self.assertEqual(subtitle_track(sdh, "Film")["label"], "English Forced SDH")
+
+    def test_an_unwritable_folder_raises(self):
+        os.chmod(self.dir, 0o500)
+        self.addCleanup(os.chmod, self.dir, 0o700)
+        with self.assertRaises(PermissionError):
+            save_download(self.dir, "Film", "en", "text", ".srt")
+
+    def make(self, *parts):
+        path = os.path.join(self.dir, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+        return path
+
+    def test_interpreter_of_the_enclosing_venv_unresolved(self):
+        self.make("venv", "pyvenv.cfg")
+        python = self.make("venv", "bin", "python")
+        package = os.path.join(self.dir, "venv", "lib", "python3.13", "site-packages", "tvcast")
+        os.makedirs(package)
+        self.assertEqual(package_python(package), python)
+
+    def test_source_checkout_uses_its_uv_sync_venv(self):
+        python = self.make("repo", ".venv", "bin", "python")
+        self.assertEqual(package_python(os.path.join(self.dir, "repo", "tvcast")), python)
+
+    def test_no_environment_explains_how_to_get_one(self):
+        with self.assertRaisesRegex(RuntimeError, "uv tool install tvcast"):
+            package_python(os.path.join(self.dir, "repo", "tvcast"))
 
 
 if __name__ == "__main__":

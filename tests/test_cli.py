@@ -108,6 +108,43 @@ class InstallTest(unittest.TestCase):
             run.assert_not_called()
 
 
+class DownloadSubtitlesTest(unittest.TestCase):
+    FOUND = {"search": "abc", "title": "Film", "failed": ["podnapisi"], "results": [
+        {"index": 0, "provider": "opensubtitles", "release": "Film.BluRay", "score": 84, "hash_match": True,
+         "hearing_impaired": False, "forced": False},
+        {"index": 1, "provider": "gestdown", "release": "", "score": 60, "hash_match": False,
+         "hearing_impaired": True, "forced": False}]}
+
+    def run_cli(self, argv, answer=None):
+        replies = [self.FOUND, {"label": "English SDH", "provider": "gestdown"}]
+        with mock.patch.object(cli, "api", side_effect=replies) as api, \
+                mock.patch.object(cli.sys.stdin, "isatty", return_value=answer is not None), \
+                mock.patch("builtins.input", return_value=answer or ""), \
+                mock.patch.object(cli.sys, "argv", ["tv"] + argv), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main()
+        return api, out.getvalue()
+
+    def test_lists_results_and_downloads_the_chosen_one(self):
+        api, out = self.run_cli(["subs", "--download", "french"], answer="2")
+        self.assertEqual(api.call_args_list[0][0][1:3], ("subtitles_search", {"lang": "french"}))
+        self.assertEqual(api.call_args_list[1][0][1:3], ("subtitles_download", {"search": "abc", "index": 1}))
+        self.assertEqual(api.call_args_list[1][1], {"timeout": cli.SUBTITLE_SEARCH_WAIT})
+        self.assertIn(" 1. Film.BluRay (opensubtitles, 84% match, matches this file)", out)
+        self.assertIn(" 2. untitled release (gestdown, 60% match, SDH)", out)
+        self.assertIn("Couldn't reach podnapisi", out)
+        self.assertIn("Showing English SDH from gestdown", out)
+
+    def test_english_and_the_best_match_without_a_terminal(self):
+        api, _ = self.run_cli(["subs", "--download"])
+        self.assertEqual(api.call_args_list[0][0][2], {"lang": "en"})
+        self.assertEqual(api.call_args_list[1][0][2]["index"], 0)
+
+    def test_a_number_outside_the_list_downloads_nothing(self):
+        with self.assertRaisesRegex(SystemExit, "choose a number from 1 to 2"):
+            self.run_cli(["subs", "--download"], answer="9")
+
+
 class LauncherTest(unittest.TestCase):
     def test_installed_entry_point_uses_isolated_apple_python(self):
         with mock.patch.object(launcher.sys, "platform", "darwin"), \

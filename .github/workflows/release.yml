@@ -40,8 +40,9 @@ jobs:
       - name: Test the installed wheel
         run: |
           python -m venv "$RUNNER_TEMP/tvcast-smoke"
-          "$RUNNER_TEMP/tvcast-smoke/bin/pip" install --no-deps dist/*.whl
+          "$RUNNER_TEMP/tvcast-smoke/bin/pip" install dist/*.whl
           cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/tvcast-smoke/bin/python" -I -m tvcast.subfinder check
           "$RUNNER_TEMP/tvcast-smoke/bin/tv" --version
           "$RUNNER_TEMP/tvcast-smoke/bin/tv" --help
           "$RUNNER_TEMP/tvcast-smoke/bin/python" - <<'PY'

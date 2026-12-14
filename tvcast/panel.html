@@ -423,6 +423,7 @@ SOFTWARE.
     <div class="attribution"><a href="https://www.themoviedb.org" target="_blank" rel="noreferrer"><img src="/tmdb.svg" alt="TMDB" width="90" height="12"></a><p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p></div>
   </dialog>
   <dialog id="matchDialog" aria-labelledby="matchTitle"><div class="row"><h2 id="matchTitle">Correct match</h2><button data-close="matchDialog" data-tooltip="Close match search" aria-label="Close match search">×</button></div><div id="matchProviderRow" class="match-provider-row" hidden><div class="match-provider-toggle" role="group" aria-label="Metadata source"><button type="button" data-match-provider="tmdb_tv" aria-pressed="true">TMDB TV</button><button type="button" data-match-provider="jikan" aria-pressed="false">MyAnimeList (Jikan)</button></div><label id="matchSeasonWrap" class="match-season-wrap">Season #<input id="matchSeason" type="number" min="0" max="50" placeholder="Auto"></label></div><form id="matchSearch"><label>Title<input id="matchQuery" type="text" required maxlength="300"></label><label>Year<input id="matchYear" type="number" min="1800" max="2200"></label><button type="submit" id="matchSubmit">Search TMDB</button></form><p id="matchmsg" class="msg" role="status"></p><div id="matchResults"></div><button id="leaveUnmatched">Leave unmatched</button></dialog>
+  <dialog id="subsDialog" aria-labelledby="subsTitle"><div class="row"><h2 id="subsTitle">Find subtitles</h2><button data-close="subsDialog" data-tooltip="Close subtitle search" aria-label="Close subtitle search">×</button></div><p id="subsFor" class="subs-for"></p><div class="themed-select subs-language"><button type="button" id="subsLang" aria-label="Subtitle language" autofocus>English</button><ul id="subsLangOptions" hidden></ul></div><p id="subsmsg" class="msg" role="status"></p><ul id="subsResults" class="subs-results"></ul></dialog>
   <dialog id="deleteDialog" aria-labelledby="deleteTitle"><div class="row"><h2 id="deleteTitle">Move to Trash?</h2><button data-close="deleteDialog" data-tooltip="Cancel" aria-label="Cancel">×</button></div><p id="deleteSummary" class="delete-summary"></p><ul id="deleteTargets" class="delete-targets"></ul><p id="deletemsg" class="msg" role="status"></p><div class="controls delete-actions"><button type="button" id="cancelDelete" data-close="deleteDialog">Cancel</button><button type="button" id="confirmDelete" class="danger armed">Move to Trash</button></div></dialog>
 </main>
 <script src="/themed-select.js"></script>
@@ -470,7 +471,7 @@ const canUseRemote = () => canControl() && st.remote.available && st.remote.pair
 const ownsPlayback = () => canControl() && st.now && ['/media/', '/burned/', '/hls/'].some(p => st.tv?.uri?.includes(p + st.now.id));
 const appsFresh = () => canUseRemote() && !!appsAt && Date.now() - appsAt < 30000;
 
-async function request(url, options = {}, timeout = 120000) {
+async function request(url, options = {}, timeout = 120000, timeoutMessage = 'The request timed out. Check the TV and try again.') {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
@@ -479,11 +480,11 @@ async function request(url, options = {}, timeout = 120000) {
     if (!r.ok) throw new Error(data.error || `Request failed (HTTP ${r.status}). Try again.`);
     return data;
   } catch (e) {
-    if (e.name === 'AbortError') throw new Error('The request timed out. Check the TV and try again.');
+    if (e.name === 'AbortError') throw new Error(timeoutMessage);
     throw e;
   } finally { clearTimeout(timer); }
 }
-const api = (action, body = {}) => request('/api/' + action, {method:'POST', headers:{'Content-Type':'application/json', 'X-TVCast':'1'}, body:JSON.stringify(body)});
+const api = (action, body = {}, ...wait) => request('/api/' + action, {method:'POST', headers:{'Content-Type':'application/json', 'X-TVCast':'1'}, body:JSON.stringify(body)}, ...wait);
 async function act(action, body = {}, area = 'msg') {
   const tv = st?.selected;
   let result = null;

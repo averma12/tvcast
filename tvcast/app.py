@@ -3,9 +3,11 @@ and the actions behind the control panel's API."""
 import collections
 import contextlib
 import errno
+import json
 import os
 import queue
 import re
+import secrets
 import socket
 import subprocess
 import tempfile
@@ -25,7 +27,8 @@ from .series_metadata import SeriesMetadata
 from .server import PANEL_HTML, PanelHandler, Stats, StreamHandler
 from .state import State
 from .subtitles import (
-    IMAGE_CODECS, LANGUAGE_TOKENS, SUBTITLE_TYPES, distinct_labels, embedded_label, prepare, subtitle_track,
+    IMAGE_CODECS, LANGUAGE_TOKENS, LANGUAGES, SUBTITLE_TYPES, distinct_labels, embedded_label, package_python, prepare,
+    save_download, subtitle_track,
 )
 from .upnp import (
     DLNA_FEATURES, captions, hms, is_samsung, log, rendering, set_caption, transport, transport_status, tv_status,
@@ -42,6 +45,11 @@ RESUME_REWIND = 5  # replay a few seconds of context when resuming
 END_SLACK = 30  # stopping within this many seconds of the end means the movie ran out
 WATCHED_FRACTION = 0.95  # stopping past this point (end credits) counts as watched
 OFFLINE_GRACE = 30  # seconds the TV may be unreachable before playback is written off
+# A subtitle search asks every site at once, each request limited to 15 s (subfinder.py). The
+# panel (SUBTITLE_WAIT in library.js) and CLI (SUBTITLE_SEARCH_WAIT in cli.py) wait 90 s for the
+# reply, so this must stay below that for them to get the error rather than a timeout.
+SUBFINDER_TIMEOUT = 60
+SUBTITLE_SEARCH_TTL = 3600  # seconds a search's results can still be downloaded
 NO_TV = "No TV selected"  # the panel's status shows exactly this
 NOT_READY = ("Transition not available", "Illegal seek target")  # TV replies that when_ready retries
 
@@ -198,6 +206,11 @@ class App:
         self.remote = samsung.Remote(self.state)
         # Subtitles converted to SubRip for the TV, next to the state file so test daemons keep their own.
         self.subtitle_cache = os.path.join(os.path.dirname(os.path.abspath(self.state.path)), "subtitles")
+        # Downloaded subtitles for videos in folders TV Cast can't write to, per movie id.
+        self.downloaded_subtitles = os.path.join(os.path.dirname(self.subtitle_cache), "downloaded-subtitles")
+        # Each subtitle search's results, which subfinder.py saves for the download it may lead to.
+        self.subtitle_search_dir = os.path.join(os.path.dirname(self.subtitle_cache), "subtitle-searches")
+        self.subtitle_searches = {}  # search id -> movie id, language, results file, results, time
         # Guards current, movies, by_id, series, series_by_id, library_problems, library_private, scanning,
         # rescan_pending, probing, the playback queue and caffeinate.
         self.lock = threading.RLock()
@@ -541,7 +554,9 @@ class App:
         tracks = [dict(t, added=False, missing=False) for t in movie.subs]
         for path in self.state.movie(movie.path).get("subtitle_files", []):
             if path not in found:
-                tracks.append(dict(subtitle_track(path), added=True, missing=not os.path.isfile(path)))
+                # Pass the video's name so its words in "Film.Title.en.srt" aren't read as flags.
+                stem = os.path.splitext(os.path.basename(movie.path))[0]
+                tracks.append(dict(subtitle_track(path, stem), added=True, missing=not os.path.isfile(path)))
         distinct_labels(tracks)
         return tracks
 
@@ -670,6 +685,98 @@ class App:
         else:
             self.remember_subtitle(movie, track)
         return {"track": track["id"], "label": track["label"]}
+
+    def subfinder(self, command, request):
+        """Run subfinder.py's command with TV Cast's package interpreter and return its reply."""
+        python = package_python()
+        try:
+            # cwd "/": Python 3.10 puts the working folder first on the import path even with -I.
+            r = subprocess.run([python, "-I", "-m", "tvcast.subfinder", command], input=json.dumps(request),
+                               capture_output=True, text=True, timeout=SUBFINDER_TIMEOUT, cwd="/")
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("subtitle sites didn't answer within %d seconds; try again" % SUBFINDER_TIMEOUT)
+        except OSError as e:
+            raise RuntimeError("can't start %s to find subtitles: %s" % (python, e.strerror or e))
+        if r.returncode != 0:
+            lines = r.stderr.strip().splitlines()
+            raise RuntimeError(lines[-1][:300] if lines else "subtitle %s exited with status %d" % (command, r.returncode))
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise RuntimeError("subtitle %s replied with something other than JSON: %r" % (command, r.stdout[:200]))
+
+    def subtitle_hints(self, movie):
+        """What TV Cast's metadata knows about movie, for sites to match where the file name falls short."""
+        record = self.catalogue_movie(movie)
+        if record.get("kind") == "episode":
+            return {"series": record.get("series_title"), "season": record.get("season"), "episode": record.get("episode")}
+        return {"title": record.get("title"), "year": record.get("year"), "imdb_id": record.get("imdb_id")}
+
+    def search_subtitles(self, body):
+        """Subtitles on subtitle sites for a video (by id, else the playing one) in one language,
+        best match first; download_subtitles takes the search id and a result's index."""
+        movie = self.subtitle_movie(body)
+        if not os.path.isfile(movie.path):
+            raise ValueError("%s is unavailable; reconnect its folder or rescan" % movie.title)
+        lang = LANGUAGE_TOKENS.get(str(body.get("lang") or "en").lower())
+        if lang is None:
+            raise ValueError("unknown subtitle language %r" % body.get("lang"))
+        os.makedirs(self.subtitle_search_dir, exist_ok=True)
+        now = time.time()
+        for name in os.listdir(self.subtitle_search_dir):
+            path = os.path.join(self.subtitle_search_dir, name)
+            with contextlib.suppress(FileNotFoundError):  # another search may clear it first
+                if now - os.path.getmtime(path) > SUBTITLE_SEARCH_TTL:
+                    os.unlink(path)
+        search = secrets.token_hex(8)
+        results_file = os.path.join(self.subtitle_search_dir, search + ".pickle")
+        reply = self.subfinder("search", {"path": movie.path, "languages": [lang], "hints": self.subtitle_hints(movie),
+                                          "results_file": results_file})
+        with self.lock:
+            for old in [k for k, v in self.subtitle_searches.items() if now - v["time"] > SUBTITLE_SEARCH_TTL]:
+                del self.subtitle_searches[old]
+            self.subtitle_searches[search] = {"movie": movie.id, "lang": lang, "file": results_file,
+                                              "results": reply["results"], "time": now}
+        log("subtitle search for %s (%s): %d results%s" % (
+            movie.title, lang, len(reply["results"]),
+            "; couldn't reach %s" % ", ".join(reply["failed"]) if reply["failed"] else ""))
+        return {
+            "search": search, "id": movie.id, "title": self.display_title(movie), "lang": lang,
+            "results": reply["results"], "failed": reply["failed"],
+            "languages": sorted(({"code": c, "name": n[0]} for c, n in LANGUAGES.items()), key=lambda l: l["name"]),
+        }
+
+    def download_subtitles(self, body):
+        """Download a search result beside its video (or, where TV Cast can't write, into its own
+        folder) and show it like an added subtitle file."""
+        with self.lock:
+            found = self.subtitle_searches.get(str(body.get("search")))
+        if found is None or time.time() - found["time"] > SUBTITLE_SEARCH_TTL:
+            raise ValueError("that subtitle search has expired; search again")
+        movie = self.library_movie(found["movie"], require_file=True)
+        index = body.get("index")
+        if type(index) is not int or not 0 <= index < len(found["results"]):
+            raise ValueError("no search result %r" % index)
+        row = found["results"][index]
+        reply = self.subfinder("download", {"results_file": found["file"], "index": index})
+        stem = os.path.splitext(os.path.basename(movie.path))[0]
+        args = (stem, found["lang"], reply["text"], reply["ext"], row["hearing_impaired"], row["forced"])
+        try:
+            path = save_download(os.path.dirname(movie.path), *args)
+        except OSError as e:
+            folder = os.path.join(self.downloaded_subtitles, movie.id)
+            log("can't save subtitles beside %s (%s); keeping them in %s" % (movie.path, e.strerror or e, folder))
+            os.makedirs(folder, exist_ok=True)
+            path = save_download(folder, *args)
+        log("downloaded %s subtitles from %s to %s" % (found["lang"], row["provider"], path))
+        try:
+            added = self.add_subtitles({"id": movie.id, "path": path})
+        except (RuntimeError, ValueError) as e:
+            raise RuntimeError("saved %s and added it to %s, but couldn't show it: %s" % (path, movie.title, e))
+        self.request_scan()  # a file beside the video becomes one of its library subtitles
+        with self.lock:
+            playing = self.current is not None and self.current.movie.id == movie.id
+        return {"label": added["label"], "provider": row["provider"], "path": path, "playing": playing}
 
     def remove_subtitles(self, body):
         """Detach a subtitle file added in TV Cast; files beside the video stay."""
@@ -1772,6 +1879,10 @@ class App:
             return self.add_subtitles(body)
         elif action == "remove_subtitles":
             self.remove_subtitles(body)
+        elif action == "subtitles_search":
+            return self.search_subtitles(body)
+        elif action == "subtitles_download":
+            return self.download_subtitles(body)
         elif action == "burn":
             return self.start_burn(self.subtitle_movie(body), body.get("subtitle"))
         elif action == "delete_copy":

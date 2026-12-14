@@ -14,9 +14,14 @@ def main():
 
 
 if __name__ == "__main__":
-    # Isolated Python cannot see a pip/uv environment's site-packages. The package is pure
-    # Python with no runtime dependencies, so its own installation directory is sufficient.
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    # Isolated Python cannot see a pip/uv environment's site-packages, so add the package's own
+    # installation directory. The code this interpreter runs uses only the standard library;
+    # that directory also holds subliminal and its dependencies, built for the environment's
+    # newer Python and used only by subfinder.py in a separate process. It goes after the
+    # standard library, so none of them can shadow a standard module, and before Apple Python's
+    # own site-packages, so an old tvcast installed there can't shadow this one.
+    first_site = next((i for i, p in enumerate(sys.path) if os.path.basename(p) == "site-packages"), len(sys.path))
+    sys.path.insert(first_site, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
     from tvcast.cli import main as cli_main
 
     cli_main()

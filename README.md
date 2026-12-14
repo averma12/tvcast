@@ -28,7 +28,9 @@ tv install                 # starts now and at every login
 tv ui                      # open the control panel
 ```
 
-`pipx install tvcast` also works. The package has no runtime dependencies.
+`pipx install tvcast` also works. TV Cast needs Python 3.10 or newer for its subtitle search
+([subliminal](https://github.com/Diaoul/subliminal), installed with it); uv provides one
+automatically. The service itself runs on the Mac's own Python.
 Optional: `brew install ffmpeg` for measured file runtimes and TV compatibility checks.
 
 <details>
@@ -37,6 +39,7 @@ Optional: `brew install ffmpeg` for measured file runtimes and TV compatibility 
 ```sh
 git clone https://github.com/thepushkarp/tvcast.git ~/Projects/tvcast
 cd ~/Projects/tvcast
+uv sync                    # the environment that searches for subtitles online
 ./tv install
 ./tv ui
 ```
@@ -83,6 +86,7 @@ the movie detail page; adding does not start playback.
 | `tv volume 20` · `tv mute on` | |
 | `tv subs` · `tv subs french` · `tv subs off` | list subtitles, switch language or turn them off |
 | `tv subs --add ~/Downloads/film.srt` | show your own subtitle file with the playing movie |
+| `tv subs --download french` | search subtitle sites for the playing movie and pick one to show |
 | `tv key home` · `tv key down down enter` | press remote buttons (Samsung) |
 | `tv status` | what's playing, and where |
 | `tv tvs --find` · `tv use 2` | find TVs, switch to another TV |
@@ -95,6 +99,11 @@ the movie detail page; adding does not start playback.
 Stop any active cast, then run `uv tool upgrade tvcast` (or `pipx upgrade tvcast`) followed by
 `tv install` to restart the login service with the installed version. `tv --version` shows the
 CLI version. Settings, pairing and playback history stay in Application Support.
+
+TV Cast now needs Python 3.10 or newer in its environment. An install made on the Mac's
+Python 3.9 stays on its last compatible version when upgraded; build it again on a newer Python
+with `uv tool upgrade --python '>=3.10' tvcast` (or `pipx install --force --python python3.13 tvcast`),
+then run `tv install`.
 
 Before removing the package, run `tv uninstall`, then `uv tool uninstall tvcast` or
 `pipx uninstall tvcast`.

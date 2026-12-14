@@ -39,6 +39,52 @@ def is_subtitle(name):
     return not name.startswith(".") and os.path.splitext(name)[1].lower() in SUBTITLE_TYPES
 
 
+def package_python(package_dir=os.path.dirname(os.path.abspath(__file__))):
+    """The interpreter of TV Cast's own package environment, which has subliminal (see
+    subfinder.py): the nearest enclosing virtual environment (uv tool and pipx install the package
+    into one), else the .venv that uv sync makes beside a source checkout. Its bin/python is a
+    symlink to the base interpreter; it must not be resolved, or the venv's packages are lost."""
+    folder = package_dir
+    while True:
+        if os.path.isfile(os.path.join(folder, "pyvenv.cfg")):
+            candidates = [os.path.join(folder, "bin", "python")]
+            break
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            candidates = [os.path.join(os.path.dirname(package_dir), ".venv", "bin", "python")]
+            break
+        folder = parent
+    if not os.path.isfile(candidates[0]):
+        raise RuntimeError("Finding subtitles online needs TV Cast's Python environment (%s is missing):"
+                           " install with uv tool install tvcast, or run uv sync in the checkout" % candidates[0])
+    return candidates[0]
+
+
+def save_download(folder, video_stem, lang, text, ext, hearing_impaired=False, forced=False):
+    """Write downloaded subtitles as folder/<video stem>.<lang>[.hi][.forced][.N]<ext> and return
+    the path. subtitle_track() reads the language and flags back from that name. N, from 2, is
+    added only when the name is taken; it goes last so "Film.en.2.srt" can't be read as belonging
+    to a video named "Film.2". The file is created exclusively, so nothing is ever overwritten."""
+    base = os.path.join(folder, "%s.%s%s%s" % (video_stem, lang, ".hi" if hearing_impaired else "",
+                                               ".forced" if forced else ""))
+    data = text.encode("utf-8")
+    n = 1
+    while True:
+        path = base + ("" if n == 1 else ".%d" % n) + ext
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            n += 1
+            continue
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+        except OSError:
+            os.unlink(path)
+            raise
+        return path
+
+
 def subtitle_track(path, video_stem=None):
     """A subtitle file as a track: {id, path, lang, label, exact, forced, sdh, commentary}.
 

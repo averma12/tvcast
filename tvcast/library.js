@@ -355,9 +355,10 @@ function renderMovie(m) {
   const epTags = isEpisode && (m.filler || m.recap) ? `<div class="episode-tags">${m.filler ? '<span class="episode-tag">Filler</span>' : ''}${m.recap ? '<span class="episode-tag">Recap</span>' : ''}</div>` : '';
   const cast = (m.cast || []).map(name => `<span class="cast-credit">${browseLinks([name], 'person')}${m.characters?.[name] ? ` <span class="cast-character">— ${esc(m.characters[name])}</span>` : ''}</span>`).join('') || '—';
   const websites = renderWebsites(isEpisode ? seriesLinks(m) : movieLinks(m), isEpisode ? 'Series websites' : 'Movie websites');
+  const findSubs = `<button class="link-button" data-find-subs="${esc(m.id)}">Find subtitles</button>`;
   const secondary = isEpisode
-    ? `<button class="link-button" data-reveal="${esc(m.id)}">Reveal in Finder</button><a class="link-button" href="#/series/${esc(m.series_id)}">View all episodes</a><button class="link-button danger" data-delete-movie="${esc(m.id)}">Delete episode…</button>`
-    : `<button class="link-button" data-reveal="${esc(m.id)}">Reveal in Finder</button><button class="link-button" data-correct="${esc(m.id)}">Correct match</button><button class="link-button" data-refresh="${esc(m.id)}">Refresh metadata</button><button class="link-button danger" data-delete-movie="${esc(m.id)}">Delete from disk…</button>`;
+    ? `<button class="link-button" data-reveal="${esc(m.id)}">Reveal in Finder</button>${findSubs}<a class="link-button" href="#/series/${esc(m.series_id)}">View all episodes</a><button class="link-button danger" data-delete-movie="${esc(m.id)}">Delete episode…</button>`
+    : `<button class="link-button" data-reveal="${esc(m.id)}">Reveal in Finder</button>${findSubs}<button class="link-button" data-correct="${esc(m.id)}">Correct match</button><button class="link-button" data-refresh="${esc(m.id)}">Refresh metadata</button><button class="link-button danger" data-delete-movie="${esc(m.id)}">Delete from disk…</button>`;
   const artwork = isEpisode && m.still
     ? `<div class="poster-cover episode-detail-still"><span class="episode-still"><img src="${esc(m.still)}" alt=""></span>${watchedCorner(m)}</div>`
     : `<div class="poster-cover">${poster(m)}${watchedCorner(m)}</div>`;
@@ -684,6 +685,55 @@ $('matchResults').onclick = e => {
   if (b) chooseMatch(Number(b.dataset.match), b.dataset.provider || matchProvider);
 };
 $('leaveUnmatched').onclick = () => chooseMatch(null);
+// The service gives subtitle sites 60 s (SUBFINDER_TIMEOUT in app.py), so wait a little longer
+// than that rather than the TV-oriented default.
+const SUBTITLE_WAIT = [90000, 'Subtitle sites took too long to answer. Try again.'];
+let subsMovieId = null, subsSearch = null, subsRequest = 0;
+const subsLangPicker = new ThemedSelect($('subsLang'), $('subsLangOptions'), lang => {
+  remember(localStorage, 'subtitles.language', lang); searchSubtitles();
+});
+subsLangPicker.setOptions([['en', 'English']], stored(localStorage, 'subtitles.language', 'en'));
+function openSubtitleSearch(id) {
+  subsMovieId = id;
+  $('subsFor').textContent = detailMovie?.id === id ? detailMovie.title : '';
+  $('subsDialog').showModal();
+  searchSubtitles();
+}
+async function searchSubtitles() {
+  const target = subsMovieId, generation = ++subsRequest;
+  subsSearch = null; $('subsResults').textContent = ''; show('subsmsg', 'Searching subtitle sites…', true);
+  try {
+    const result = await api('subtitles_search', {id:target, lang:subsLangPicker.button.value || 'en'}, ...SUBTITLE_WAIT);
+    if (target !== subsMovieId || generation !== subsRequest) return;
+    subsLangPicker.setOptions(result.languages.map(l => [l.code, l.name]), result.lang);
+    subsSearch = result.search;
+    const unreachable = result.failed.length ? ` Couldn’t reach ${result.failed.join(', ')}.` : '';
+    show('subsmsg', result.results.length ? unreachable.trim() : `No subtitles found.${unreachable}`, true);
+    $('subsResults').innerHTML = result.results.slice(0, 50).map(r => {
+      const tags = [r.hash_match ? 'Matches this file' : '', r.hearing_impaired ? 'SDH' : '', r.forced ? 'Forced' : ''].filter(Boolean);
+      return `<li><div class="subs-release">${esc(r.release || 'Untitled release')}<span>${esc(r.provider)} · ${r.score}% match${tags.map(t => ` <span class="subs-tag">${esc(t)}</span>`).join('')}</span></div><button data-download-sub="${r.index}">Download</button></li>`;
+    }).join('');
+  } catch (e) { if (target === subsMovieId && generation === subsRequest) show('subsmsg', e.message); }
+}
+$('subsResults').onclick = async e => {
+  const b = e.target.closest('[data-download-sub]');
+  if (!b || !subsSearch) return;
+  const target = subsMovieId, generation = subsRequest;
+  for (const button of $('subsResults').querySelectorAll('button')) button.disabled = true;
+  show('subsmsg', 'Downloading…', true);
+  try {
+    const result = await api('subtitles_download', {search:subsSearch, index:Number(b.dataset.downloadSub)}, ...SUBTITLE_WAIT);
+    if (target !== subsMovieId || generation !== subsRequest) return;
+    $('subsDialog').close();
+    show(seriesId() ? 'seriesmsg' : 'moviemsg', result.playing
+      ? `Now showing ${result.label} subtitles from ${result.provider}.`
+      : `Downloaded ${result.label} subtitles from ${result.provider}; they show when you play this on the TV.`, true);
+  } catch (err) {
+    if (target !== subsMovieId || generation !== subsRequest) return;
+    show('subsmsg', err.message);
+    for (const button of $('subsResults').querySelectorAll('button')) button.disabled = false;
+  }
+};
 async function openDeleteDialog(kind, id) {
   const area = seriesId() ? 'seriesmsg' : movieId() ? 'moviemsg' : 'libmsg';
   show(area, '');
@@ -773,6 +823,7 @@ document.addEventListener('click', e => {
   if (b.dataset.refreshSeries) {
     localAction('series_refresh', {id:b.dataset.refreshSeries}, 'seriesmsg').then(result => { if (result) show('seriesmsg', 'Refreshing series information…', true); });
   }
+  if (b.dataset.findSubs) openSubtitleSearch(b.dataset.findSubs);
   if (b.dataset.deleteMovie) openDeleteDialog('movie', b.dataset.deleteMovie);
   if (b.dataset.deleteSeries) openDeleteDialog('series', b.dataset.deleteSeries);
   if (b.dataset.correct) {

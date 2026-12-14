@@ -2,7 +2,9 @@
 import argparse
 import contextlib
 import io
+import json
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -140,6 +142,83 @@ class PlaybackSubtitlesTest(unittest.TestCase):
         self.assertIsNone(self.app.state.movie(self.film.path).get("subtitle"))
         self.app.control("subtitles", {"track": "on"})  # not the removed file
         self.assertEqual(self.app.current.subtitle["label"], "Film.srt")
+
+    def subfinder(self, *replies):
+        """Replace the helper process with replies, in order; returns the mock."""
+        outputs = [mock.Mock(returncode=0, stdout=json.dumps(r), stderr="") if isinstance(r, dict) else r
+                   for r in replies]
+        run = mock.patch.object(appmod.subprocess, "run", side_effect=outputs).start()
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(appmod, "package_python", return_value="/venv/bin/python").start()
+        mock.patch.object(self.app, "request_scan").start()
+        return run
+
+    RESULT = {"index": 0, "provider": "gestdown", "language": "en", "release": "Film.WEB", "hearing_impaired": True,
+              "forced": False, "score": 90, "hash_match": False}
+
+    def search(self, **body):
+        return self.app.control("subtitles_search", dict({"id": self.other.id, "lang": "english"}, **body))
+
+    def test_downloaded_subtitles_land_beside_the_video_and_become_its_choice(self):
+        run = self.subfinder({"results": [self.RESULT], "failed": ["podnapisi"]}, {"text": SRT, "ext": ".srt"})
+        found = self.search()
+        self.assertEqual((found["lang"], found["failed"], found["results"]), ("en", ["podnapisi"], [self.RESULT]))
+        command, request = run.call_args[0][0], json.loads(run.call_args[1]["input"])
+        self.assertEqual(command, ["/venv/bin/python", "-I", "-m", "tvcast.subfinder", "search"])
+        self.assertEqual((request["path"], request["languages"]), (self.other.path, ["en"]))
+        got = self.app.control("subtitles_download", {"search": found["search"], "index": 0})
+        self.assertEqual(json.loads(run.call_args[1]["input"])["index"], 0)
+        self.assertEqual(got["path"], os.path.join(self.root, "Other.en.hi.srt"))
+        self.assertFalse(got["playing"])
+        self.assertEqual(got["label"], "English SDH")
+        self.assertEqual(self.app.state.movie(self.other.path)["subtitle"], self.track(self.other, "English SDH")["id"])
+        self.app.request_scan.assert_called_once_with()
+        self.set_caption.assert_not_called()  # not playing, so the TV is left alone
+
+    def test_a_download_for_the_playing_movie_shows_at_once(self):
+        self.app.open_movie(self.film.id)
+        self.subfinder({"results": [self.RESULT], "failed": []}, {"text": SRT, "ext": ".srt"})
+        found = self.search(id=None)  # the CLI names no movie: the playing one
+        got = self.app.control("subtitles_download", {"search": found["search"], "index": 0})
+        self.assertTrue(got["playing"])
+        # The video already has an English SDH file, so the label names the new one.
+        self.assertEqual(got["label"], "English SDH (Film.en.hi.srt)")
+        self.assertEqual(self.shown(), (self.url(self.film, self.track(self.film, got["label"])), True))
+
+    def test_an_unwritable_folder_keeps_them_in_tv_casts_own(self):
+        self.subfinder({"results": [self.RESULT], "failed": []}, {"text": SRT, "ext": ".srt"})
+        found = self.search()
+        os.chmod(self.root, 0o500)
+        self.addCleanup(os.chmod, self.root, 0o700)
+        got = self.app.control("subtitles_download", {"search": found["search"], "index": 0})
+        self.assertEqual(got["path"], os.path.join(self.app.downloaded_subtitles, self.other.id, "Other.en.hi.srt"))
+        self.assertTrue(self.track(self.other, "English SDH")["added"])
+
+    def test_helper_failures_are_runtime_errors_with_the_reason(self):
+        failed = mock.Mock(returncode=1, stdout="", stderr="Traceback...\nno search result 3; search again\n")
+        self.subfinder(failed, subprocess.TimeoutExpired("python", 60), FileNotFoundError(2, "No such file"))
+        for message in ("no search result 3", "didn't answer within 60 seconds", "can't start /venv/bin/python"):
+            with self.assertRaisesRegex(RuntimeError, message):
+                self.search()
+
+    def test_bad_requests_are_value_errors(self):
+        self.subfinder({"results": [self.RESULT], "failed": []})
+        with self.assertRaisesRegex(ValueError, "unknown subtitle language"):
+            self.search(lang="klingon")
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.app.control("subtitles_download", {"search": "nope", "index": 0})
+        found = self.search()
+        with self.assertRaisesRegex(ValueError, "no search result 5"):
+            self.app.control("subtitles_download", {"search": found["search"], "index": 5})
+
+    def test_added_file_labels_ignore_words_from_the_video_name(self):
+        # "En" and "Forced" in the title would otherwise read as English and Forced.
+        write(os.path.join(self.root, "En.Forced.mp4"), "video")
+        self.app.movies, _, _ = scan_library([self.root])
+        self.app.by_id = {m.id: m for m in self.app.movies}
+        movie = next(m for m in self.app.movies if m.title.startswith("En"))
+        self.app.control("add_subtitles", {"id": movie.id, "path": write(os.path.join(self.elsewhere, "En.Forced.fr.srt"), SRT)})
+        self.assertEqual([t["label"] for t in self.app.subtitle_tracks(movie)], ["French"])
 
     def test_only_a_movies_own_tracks_are_served(self):
         german = self.track(self.other, "German")

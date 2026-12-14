@@ -7,7 +7,7 @@ name = "tvcast"
 dynamic = ["version"]
 description = "Cast videos from your Mac to DLNA TVs, with web and CLI controls, resume, and queues. Samsung TVs also support remote buttons, text input, and app launching."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = "MIT AND ISC AND LicenseRef-Brand-Assets"
 license-files = ["LICENSE", "LICENSE-ICONS"]
 authors = [{name = "Pushkar"}]
@@ -20,7 +20,7 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Topic :: Multimedia :: Video",
 ]
-dependencies = []
+dependencies = ["subliminal>=2.8,<3"]
 
 [project.scripts]
 tv = "tvcast.launcher:main"

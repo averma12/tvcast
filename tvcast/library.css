@@ -217,6 +217,13 @@ input[type=password], input[type=number] { box-sizing: border-box; width: 100%; 
 #matchResults { margin: 20px 0; }
 .match-candidate { display: block; width: 100%; text-align: left; margin-bottom: 8px; }
 .match-candidate span { display: block; font-weight: 400; color: var(--muted); margin-top: 5px; }
+.subs-for { margin: 4px 0 16px; color: var(--muted); }
+.subs-language { max-width: 220px; }
+.subs-results { list-style: none; margin: 16px 0 0; padding: 0; }
+.subs-results li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.subs-release { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.subs-release > span { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
+.subs-tag { display: inline-block; padding: 0 5px; border: 1px solid var(--line); border-radius: 3px; font-size: 11px; font-weight: 600; }
 @media (max-width: 700px) {
   header { grid-template-columns: 1fr auto 44px; gap: 8px; padding-bottom: 12px; }
   .brand { display: block; }
