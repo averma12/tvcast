@@ -7,7 +7,7 @@ MP4, MKV and MPEG-TS files too. For those, a subtitle file is drawn once into a 
 encodes HEVC on the Mac's media engine. Audio is copied; Dolby Vision becomes plain HDR10.
 
 Two ways to play the result, both seekable from the TV's remote:
-- HLS: a playlist of every 6-second segment of the movie, each encoded the first time the TV asks
+- HLS: a playlist of every 4-second segment of the movie, each encoded the first time the TV asks
   for it while the next few are prepared ahead. Starts in seconds; a seek waits for its segment.
 - burned copy: the whole movie written once in the background (about a third of its running
   time). It plays like any file, with no waiting and no work for the Mac while it plays.
@@ -33,7 +33,11 @@ CACHE = os.path.expanduser("~/Library/Caches/tvcast")
 RENDER_SRC = os.path.join(os.path.dirname(os.path.realpath(__file__)), "render.swift")
 PQ_TEXT = 0.58  # text gray for HDR10 (PQ) video: about 200 nits, where full white would glare
 QUALITY = 85  # hevc_videotoolbox -q:v; measured SSIM 0.987 against a 4K HDR source at about its bitrate
-SEGMENT = 6.0  # seconds per HLS segment
+# Four seconds contain exactly 125 E-AC-3 frames at 48 kHz. With six seconds
+# the last frame of each independently encoded segment overlaps the next by 16 ms.
+SEGMENT = 4.0
+# Quality-based encoding can exceed 100 Mbps for a busy 4K segment.
+HLS_4K_RATE = ("-b:v", "14M", "-maxrate:v", "17M", "-bufsize:v", "17M")
 AHEAD = 10  # segments prepared beyond the one the TV asked for
 WORKERS = 2  # segment encodes at a time; the media engine keeps up with two 4K streams
 # Added to every segment's timestamps, so none starts at 0, which ffmpeg treats as "no offset".
@@ -205,17 +209,20 @@ def segment_sup(sets, start, end, out):
                 pos += 13 + size
 
 
-def video_args(info, audio=("-c:a", "copy")):
+def video_args(info, audio=("-c:a", "copy"), *, hls=False):
     """ffmpeg arguments that overlay input 1's subtitles on input 0's video and encode it, with
     the first audio track handled by `audio` (copied by default)."""
     pix, overlay, profile = ("p010le", "yuv420p10", "main10") if info["ten_bit"] else ("nv12", "yuv420", "main")
+    rate = ("-q:v", str(QUALITY))
+    if hls and max(info.get("width", 0), info.get("height", 0)) >= 3840:
+        rate = HLS_4K_RATE
     colours = []
     for flag, key in (("-color_primaries", "primaries"), ("-color_trc", "transfer"), ("-colorspace", "space")):
         if info.get(key) and info[key] != "unknown":
             colours += [flag, info[key]]
     return (["-filter_complex", "[0:v][1:s]overlay=format=%s:eof_action=pass,format=%s[v]" % (overlay, pix),
              "-map", "[v]", "-map", "0:a:0?", "-c:v", "hevc_videotoolbox", "-profile:v", profile,
-             "-q:v", str(QUALITY), "-tag:v", "hvc1"] + colours + list(audio))
+             *rate, "-tag:v", "hvc1"] + colours + list(audio))
 
 
 def burn_command(path, sup, info, out):
@@ -236,7 +243,8 @@ def segment_command(path, sup, start, duration, info, out):
     before `start`, so each segment would repeat the end of the one before. Overlapping audio
     made the Philips TV's player stall at every segment."""
     return ([FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-y", "-hwaccel", "videotoolbox",
-             "-ss", "%.3f" % start, "-i", path, "-i", sup] + video_args(info, EAC3_AUDIO)
+             "-ss", "%.3f" % start, "-i", path, "-i", sup]
+            + video_args(info, EAC3_AUDIO + ("-ar", "48000"), hls=True)
             + ["-t", "%.3f" % duration, "-output_ts_offset", "%.3f" % (TS_BASE + start),
                "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", out])
 

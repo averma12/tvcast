@@ -259,9 +259,12 @@ Line Tools. Dolby Vision becomes HDR10.
 
 There are two ways to play burned-in subtitles, both seekable with the TV's remote:
 
-- **HLS** starts in seconds. TV Cast encodes the movie in 6-second segments as the TV asks for
-  them, a little ahead of where it plays; a seek waits a few seconds for its segment. The Mac
-  keeps encoding while you watch, and the audio is re-encoded as Dolby Digital Plus 5.1.
+- **HLS** starts in seconds. TV Cast encodes four-second segments a little ahead of
+  playback. A seek waits a few seconds for its segment. Audio is re-encoded as Dolby
+  Digital Plus at 48 kHz so each segment holds whole audio frames. For 4K video
+  (long edge of at least 3840 pixels), the encoder targets 14 Mbps with a 17 Mbps
+  video rate limit to reduce buffering on busy scenes. Audio and stream overhead
+  add to that rate. The picture may lose some fine detail in fast motion.
 - **Copy** is the whole movie written once, in the background, in about a third of its running
   time. It then plays like any file: no waiting and no work for the Mac. The audio is kept, except
   TrueHD and DTS, which MP4 or most TVs can't take; those become Dolby Digital Plus. Copies are

@@ -79,16 +79,50 @@ class SegmentSupTest(unittest.TestCase):
 
 class HlsTest(unittest.TestCase):
     def test_playlist_lists_every_segment_with_a_short_last_one(self):
-        lines = burn.playlist(20.0).splitlines()
+        lines = burn.playlist(14.0).splitlines()
+        self.assertIn("#EXT-X-TARGETDURATION:4", lines)
         self.assertEqual([l for l in lines if l.endswith(".ts")], ["0.ts", "1.ts", "2.ts", "3.ts"])
-        self.assertIn("#EXTINF:2.000,", lines)
+        self.assertEqual([l for l in lines if l.startswith("#EXTINF:")],
+                         ["#EXTINF:4.000,"] * 3 + ["#EXTINF:2.000,"])
         self.assertEqual(lines[-1], "#EXT-X-ENDLIST")
 
-    def test_segments_encode_their_audio_so_it_starts_where_the_video_does(self):
-        info = {"ten_bit": True, "primaries": "bt2020", "transfer": "smpte2084", "space": "bt2020nc"}
-        cmd = burn.segment_command("film.mp4", "s.sup", 330.0, 6.0, dict(info, audio="eac3"), "55.ts")
+    def test_segments_fit_whole_eac3_frames_even_if_the_input_is_already_eac3(self):
+        info = {"ten_bit": False, "width": 1920, "height": 1080, "audio": "eac3"}
+        cmd = burn.segment_command("film.mp4", "s.sup", 220.0, burn.SEGMENT, info, "55.ts")
         self.assertEqual(cmd[cmd.index("-c:a") + 1], "eac3")
-        self.assertEqual(cmd[cmd.index("-output_ts_offset") + 1], "340.000")
+        rate = int(cmd[cmd.index("-ar") + 1])
+        self.assertEqual(rate, 48000)
+        self.assertEqual(float(cmd[cmd.index("-t") + 1]) * rate, 125 * 1536)
+        self.assertEqual(cmd[cmd.index("-output_ts_offset") + 1], "230.000")
+        self.assertEqual(cmd[cmd.index("-q:v") + 1], str(burn.QUALITY))
+        self.assertNotIn("-b:v", cmd)
+
+    def test_4k_hls_limits_video_bitrate_and_keeps_hdr_metadata(self):
+        for width, height in ((3840, 2160), (3840, 1608), (2160, 3840)):
+            with self.subTest(width=width, height=height):
+                info = {"ten_bit": True, "width": width, "height": height, "primaries": "bt2020",
+                        "transfer": "smpte2084", "space": "bt2020nc"}
+                cmd = burn.segment_command("film.mp4", "s.sup", 0, burn.SEGMENT, info, "0.ts")
+                self.assertNotIn("-q:v", cmd)
+                for flag, value in (("-b:v", "14M"), ("-maxrate:v", "17M"), ("-bufsize:v", "17M"),
+                                    ("-profile:v", "main10"), ("-color_trc", "smpte2084"),
+                                    ("-color_primaries", "bt2020"), ("-colorspace", "bt2020nc")):
+                    self.assertEqual(cmd[cmd.index(flag) + 1], value)
+
+    def test_only_4k_hls_switches_rate_control_for_sdr(self):
+        for size, limited in (({}, False), ({"width": 3840, "height": 2160}, True)):
+            with self.subTest(size=size):
+                cmd = burn.segment_command("film.mp4", "s.sup", 0, burn.SEGMENT, dict(size, ten_bit=False), "0.ts")
+                self.assertEqual("-b:v" in cmd, limited)
+                self.assertEqual("-q:v" in cmd, not limited)
+                self.assertEqual(cmd[cmd.index("-profile:v") + 1], "main")
+
+    def test_4k_copies_keep_quality_based_encoding(self):
+        info = {"ten_bit": False, "width": 3840, "height": 2160, "audio": "dts"}
+        cmd = burn.burn_command("film.mkv", "s.sup", info, "out.mp4")
+        self.assertEqual(cmd[cmd.index("-q:v") + 1], str(burn.QUALITY))
+        for flag in ("-b:v", "-maxrate:v", "-bufsize:v", "-ar"):
+            self.assertNotIn(flag, cmd)
 
     def test_copies_keep_audio_mp4_and_tvs_take_and_convert_the_rest(self):
         info = {"ten_bit": False}
@@ -246,7 +280,7 @@ class BurnPlaybackTest(BurnCase):
         base = "/hls/%s/%s/" % (self.film.id, self.track["id"])
         playlist, ctype = self.app.hls_file(base + "index.m3u8")
         self.assertEqual(ctype, "application/vnd.apple.mpegurl")
-        self.assertIn(b"1449.ts", playlist)
+        self.assertEqual(playlist.splitlines()[-2:], [b"2174.ts", b"#EXT-X-ENDLIST"])
         self.assertEqual(self.app.hls_file(base + "12.ts"), ("/segments/12.ts", "video/mp2t"))
         self.assertIsNone(self.app.hls_file("/hls/%s/f0000000000/index.m3u8" % self.film.id))
         first = self.app.hls
